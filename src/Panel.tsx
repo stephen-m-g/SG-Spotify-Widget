@@ -1,18 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Island, { Peek, peekGrowth, type Side } from "./Island";
-import Search from "./Search";
+import Search, { SHOW_REQUEST_MS } from "./Search";
 import Tracer from "./Tracer";
 import { useNeighbours } from "./useNeighbours";
-import { control, useNowPlaying, type Action } from "./useNowPlaying";
-import { useConnection } from "./useSpotify";
+import {
+  control,
+  useNowPlaying,
+  type Action,
+  type NowPlaying,
+} from "./useNowPlaying";
+import { useConnection, type Track } from "./useSpotify";
 
 type View = { open: boolean; mode: "player" | "search" };
 
-/** One pulse of the edge that a skip went towards. */
-type Pulse = { id: number; side: Side };
+/**
+ * One pulse of green on the border: on the side that a skip went towards, or
+ * all the way round for a request. It's softer for what happens by itself.
+ */
+type Pulse = { id: number; look: Side | "both" | "next soft" };
+
+/** Long enough for Windows to report what a key press did. */
+const TOGGLE_MS = 1500;
+const SKIP_MS = 4000;
 
 /** Matches the closing transition on .panel in App.css. */
 const CLOSE_MS = 260;
@@ -39,24 +58,99 @@ export default function Panel() {
   const [view, setView] = useState<View>({ open: false, mode: "player" });
   const { connected, connect, error } = useConnection();
   const track = useNowPlaying();
-  const songs = useNeighbours(track, connected, view.open);
+  const songs = useNeighbours(
+    track,
+    connected,
+    // Coming back from a request looks again, as it may be the next song now.
+    view.open && view.mode === "player",
+  );
   const [heading, setHeading] = useState<Side>("next");
   const [pointed, point, dismiss] = usePointed(view.open);
   const panel = useRef<HTMLDivElement>(null);
   const [pulse, setPulse] = useState<Pulse | null>(null);
+  const { shown, intro, setStarted } = useStarted(track);
 
-  const skip = useCallback((side: Side) => {
-    setHeading(side);
-    control(side);
-    setPulse((last) => ({ id: (last?.id ?? 0) + 1, side }));
-    // Answer the key at once, since Spotify takes a moment to change song.
+  const runPulse = useCallback((look: Pulse["look"]) => {
+    setPulse((last) => ({ id: (last?.id ?? 0) + 1, look }));
+  }, []);
+
+  // Opening shouldn't replay anything from last time.
+  useLayoutEffect(() => {
+    setPulse(null);
+    if (view.open) setStarted(null);
+  }, [view.open]);
+
+  /** Answers a key at once, since Spotify takes a moment to do as it's told. */
+  const nudge = useCallback((push: string) => {
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const push = side === "next" ? 6 : -6;
     panel.current?.animate(
-      { transform: ["none", `translateX(${push}px)`, "none"] },
+      { transform: ["none", push, "none"] },
       { duration: 260, easing: "ease-out" },
     );
   }, []);
+
+  /** Runs until a skip has had time to change the song. */
+  const skipping = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const expectChange = useCallback(() => {
+    clearTimeout(skipping.current);
+    skipping.current = setTimeout(() => {
+      skipping.current = undefined;
+      setHeading("next"); // As songs that end by themselves go.
+    }, SKIP_MS);
+  }, []);
+
+  const skip = useCallback(
+    (side: Side) => {
+      setHeading(side);
+      setStarted(null);
+      control(side);
+      runPulse(side);
+      expectChange();
+      nudge(`translateX(${side === "next" ? 6 : -6}px)`);
+    },
+    [nudge, runPulse, expectChange, setStarted],
+  );
+
+  // A song that changed by itself gets a softer pulse than a skip.
+  const song = track && `${track.title}\n${track.artist}`;
+  const lastSong = useRef(song);
+  useEffect(() => {
+    const changed = song && lastSong.current && song !== lastSong.current;
+    lastSong.current = song;
+    // A request that starts a song has a pulse of its own.
+    if (changed && !skipping.current && view.mode === "player") {
+      runPulse("next soft");
+    }
+  }, [song, view.mode, runPulse]);
+
+  /** What Space should have done, until Windows has had time to say. */
+  const [expected, setExpected] = useState<boolean | null>(null);
+  const playing = expected ?? track?.playing ?? false;
+  useEffect(() => {
+    if (expected === null) return;
+    const timer = setTimeout(() => setExpected(null), TOGGLE_MS);
+    return () => clearTimeout(timer);
+  }, [expected]);
+
+  const toggle = useCallback(() => {
+    control("toggle");
+    setExpected(!playing);
+    nudge("scale(0.98)");
+  }, [playing, nudge]);
+
+  const showPlayer = useCallback(
+    () => setView({ open: true, mode: "player" }),
+    [],
+  );
+
+  const start = (song: Track) => {
+    // Unless it was closed while looking for the song.
+    setView((view) => (view.open ? { open: true, mode: "player" } : view));
+    setStarted({ track: song, at: performance.now(), settled: false });
+    setHeading("next");
+    expectChange();
+    runPulse("both");
+  };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -78,12 +172,12 @@ export default function Panel() {
       if (!action || event.target instanceof HTMLButtonElement) return;
       event.preventDefault();
       if (event.repeat) return; // Holding an arrow shouldn't race ahead.
-      if (action === "toggle") control(action);
+      if (action === "toggle") toggle();
       else skip(action);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasKeys, skip]);
+  }, [hasKeys, skip, toggle]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -103,9 +197,7 @@ export default function Panel() {
   }, []);
 
   useEffect(() => {
-    if (view.open) return;
-    setPulse(null); // Or opening again would replay it.
-    if (!isTauri()) return;
+    if (view.open || !isTauri()) return;
     const timer = setTimeout(() => {
       invoke("hide_panel").catch(console.error);
     }, CLOSE_MS);
@@ -143,7 +235,6 @@ export default function Panel() {
       <div
         className={[
           "panel",
-          view.mode === "search" && "search-mode",
           wide && `beside-${wide}`,
         ]
           .filter(Boolean)
@@ -151,13 +242,15 @@ export default function Panel() {
         ref={panel}
       >
         {view.open && pulse && (
-          <div key={pulse.id} className={`pulse ${pulse.side}`} />
+          <div key={pulse.id} className={`pulse ${pulse.look}`} />
         )}
         <div className="body">
           {view.mode === "player" ? (
             <Island
-              track={track}
+              track={shown}
+              playing={playing}
               heading={heading}
+              intro={intro}
               visible={view.open}
               onSkip={skip}
             />
@@ -165,7 +258,10 @@ export default function Panel() {
             <Search
               open={view.open}
               connected={connected}
-              onDone={() => setView(close)}
+              onStarted={start}
+              onQueued={() => runPulse("both")}
+              onShown={showPlayer}
+              onClose={() => setView(close)}
             />
           )}
           {!connected && (
@@ -199,6 +295,54 @@ export default function Panel() {
       ))}
     </div>
   );
+}
+
+/** A song that a request started. */
+type Started = { track: Track; at: number; settled: boolean };
+
+/** How much longer to wait if Windows hasn't noticed the song yet. */
+const NOTICE_MS = 2500;
+
+/**
+ * Shows a song that a request started before Windows reports it, and keeps the
+ * same words and cover once it does, so nothing is swapped partway through.
+ */
+function useStarted(track: NowPlaying | null) {
+  const [started, setStarted] = useState<Started | null>(null);
+  const noticed = !!started && track?.title === started.track.name;
+
+  useEffect(() => {
+    if (!started || started.settled) return;
+    const wait = SHOW_REQUEST_MS + (noticed ? 0 : NOTICE_MS);
+    const timer = setTimeout(
+      () => setStarted({ ...started, settled: true }),
+      Math.max(started.at + wait - performance.now(), 0),
+    );
+    return () => clearTimeout(timer);
+  }, [started, noticed]);
+
+  // Another song is playing by now.
+  useEffect(() => {
+    if (started?.settled && !noticed) setStarted(null);
+  }, [started, noticed]);
+
+  const shown = useMemo((): NowPlaying | null => {
+    if (!started || (started.settled && !noticed)) return track;
+    const { name: title, artist, art } = started.track;
+    return noticed && track
+      ? { ...track, artist, art: art ?? track.art }
+      : {
+          title,
+          artist,
+          art,
+          playing: true,
+          positionMs: 0,
+          durationMs: 0,
+          previous: null,
+        };
+  }, [track, started, noticed]);
+
+  return { shown, intro: !!started && !started.settled, setStarted };
 }
 
 /** Long enough to cross the gap between the pill and a preview. */

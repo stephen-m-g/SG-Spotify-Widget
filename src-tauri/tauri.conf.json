@@ -12,21 +12,6 @@
   "app": {
     "windows": [
       {
-        "label": "main",
-        "title": "Now Playing",
-        "width": 380,
-        "height": 132,
-        "resizable": false,
-        "maximizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "skipTaskbar": true,
-        "alwaysOnBottom": true,
-        "focus": false,
-        "focusable": false
-      },
-      {
         "label": "panel",
         "title": "Now Playing Panel",
         "width": 640,

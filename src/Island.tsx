@@ -7,15 +7,26 @@ export type Side = "previous" | "next";
 
 type Props = {
   track: NowPlaying | null;
+  /** Can be ahead of `track`, which waits to hear from Windows. */
+  playing: boolean;
   /** Which way the last skip went, so the new song can arrive from there. */
   heading: Side;
+  /** A song that was just requested, before the bar and sphere come in. */
+  intro: boolean;
   /** Whether the drop-down is open. */
   visible: boolean;
   onSkip: (side: Side) => void;
 };
 
 /** What's playing, in a pill. It's made for the keyboard: see Panel for keys. */
-export default function Island({ track, heading, visible, onSkip }: Props) {
+export default function Island({
+  track,
+  playing,
+  heading,
+  intro,
+  visible,
+  onSkip,
+}: Props) {
   const position = usePosition(track);
 
   if (!track) {
@@ -32,7 +43,7 @@ export default function Island({ track, heading, visible, onSkip }: Props) {
   const progress = track.durationMs ? position / track.durationMs : 0;
 
   return (
-    <main className="island">
+    <main className={intro ? "island intro" : "island"}>
       <div
         // A new song is a new element, so it animates in.
         key={`${track.title}\n${track.artist}`}
@@ -48,7 +59,11 @@ export default function Island({ track, heading, visible, onSkip }: Props) {
           <p>{track.artist}</p>
         </div>
       </div>
-      <Orb playing={track.playing} visible={visible} />
+      {/* Always here, so it can fade away as the intro ends. */}
+      <strong className="started" aria-hidden={!intro}>
+        Playing now
+      </strong>
+      <Orb playing={playing} visible={visible} />
       <div className="line">
         <div style={{ transform: `scaleX(${progress})` }} />
       </div>
@@ -71,7 +86,7 @@ export default function Island({ track, heading, visible, onSkip }: Props) {
 const TICKER_PX_PER_SECOND = 28;
 
 /** A title that scrolls, whether or not music is playing, if it's too long. */
-function Ticker({ text }: { text: string }) {
+export function Ticker({ text }: { text: string }) {
   const box = useRef<HTMLHeadingElement>(null);
   const words = useRef<HTMLSpanElement>(null);
   /** The width of the text, if that's more than there is room for. */

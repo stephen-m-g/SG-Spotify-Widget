@@ -1,5 +1,5 @@
 //! Spotify's Web API: used only for what Windows' media sessions can't provide,
-//! which is searching, playing a chosen song and naming the songs either side.
+//! which is finding and queueing a requested song, and naming the songs either side.
 
 use std::time::{Duration, Instant};
 
@@ -101,6 +101,8 @@ impl Listed {
 #[derive(Deserialize)]
 struct Playback {
     #[serde(default)]
+    is_playing: bool,
+    #[serde(default)]
     shuffle_state: bool,
     context: Option<Context>,
     item: Option<ApiTrack>,
@@ -146,27 +148,12 @@ pub struct Track {
     art: Option<String>,
 }
 
-/// The song the user picked from the search results.
-#[derive(Deserialize)]
-pub struct Requested {
-    name: String,
-    artist: String,
-    uri: String,
-}
-
-impl Requested {
-    /// Spotify may swap in another release of the same song, with its own URI.
-    fn is(&self, track: &ApiTrack) -> bool {
-        self.uri == track.uri || (self.name == track.name && self.artist == track.artist())
-    }
-}
-
+/// The song a request found.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Outcome {
-    Playing,
-    /// It will play after songs that were already in the queue.
-    Queued,
+pub struct Request {
+    track: Track,
+    /// Started, as nothing was playing. Otherwise it's in the queue.
+    playing: bool,
 }
 
 #[derive(Serialize)]
@@ -184,6 +171,13 @@ impl ApiTrack {
     fn artist(&self) -> String {
         let names: Vec<_> = self.artists.iter().map(|a| a.name.as_str()).collect();
         names.join(", ")
+    }
+}
+
+impl Track {
+    /// Spotify may swap in another release of the same song, with its own URI.
+    fn is(&self, other: &ApiTrack) -> bool {
+        self.uri == other.uri || (self.name == other.name && self.artist == other.artist())
     }
 }
 
@@ -311,33 +305,43 @@ impl Spotify {
             .map_err(offline)
     }
 
-    async fn back(&self, app: &AppHandle) -> Result<()> {
-        check(self.post(app, "/me/player/previous", &[]).await?).map(|_| ())
-    }
-
     /// Whether `track` is the next song. A song that was just queued can take a
     /// moment to show up.
-    async fn is_next(&self, app: &AppHandle, track: &Requested) -> Result<bool> {
+    async fn is_next(&self, app: &AppHandle, track: &Track) -> Result<bool> {
         for attempt in 0..12 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
             let found: Queue = self.get(app, "/me/player/queue", &[]).await?;
-            eprintln!(
-                "request: check {}: place in queue {:?} of {}, already playing: {}",
-                attempt + 1,
-                found.queue.iter().position(|t| track.is(t)).map(|i| i + 1),
-                found.queue.len(),
-                found
-                    .currently_playing
-                    .as_ref()
-                    .is_some_and(|t| track.is(t)),
-            );
             if found.queue.first().is_some_and(|next| track.is(next)) {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Skips to a song that was just queued. If others were queued before it,
+    /// this leaves it to wait its turn, and says so with `false`.
+    async fn skip_to(&self, app: &AppHandle, track: &Track) -> Result<bool> {
+        if !self.is_next(app, track).await? {
+            return Ok(false);
+        }
+        check(self.post(app, "/me/player/next", &[]).await?)?;
+        // Skipping normally starts a paused player, and then this is refused.
+        let resumed = self
+            .http
+            .put(format!("{API}/me/player/play"))
+            .header(CONTENT_LENGTH, 0)
+            .bearer_auth(self.token(app).await?)
+            .send()
+            .await
+            .map_err(offline)?;
+        eprintln!("request: resuming after the skip: {}", resumed.status());
+        Ok(true)
+    }
+
+    async fn back(&self, app: &AppHandle) -> Result<()> {
+        check(self.post(app, "/me/player/previous", &[]).await?).map(|_| ())
     }
 }
 
@@ -412,64 +416,51 @@ pub async fn disconnect(app: &AppHandle, spotify: &Spotify) -> Result<()> {
     Ok(())
 }
 
+/// Adds the first song found for `query` to the queue, so the playlist carries
+/// on after it. If nothing is playing, it starts the song too.
 #[tauri::command]
-pub async fn search_tracks(
+pub async fn request_song(
     app: AppHandle,
     spotify: State<'_, Spotify>,
     query: String,
-) -> Result<Vec<Track>> {
+) -> Result<Request> {
     let query: String = query.chars().take(250).collect(); // Spotify's maximum.
-    let found: SearchResponse = spotify
-        .get(
-            &app,
-            "/search",
-            &[("q", &query), ("type", "track"), ("limit", "4")],
-        )
-        .await?;
-    Ok(found.tracks.items.into_iter().map(Track::from).collect())
-}
+    let search = [("q", query.as_str()), ("type", "track"), ("limit", "4")];
+    let (found, playback) = tokio::join!(
+        spotify.get::<SearchResponse>(&app, "/search", &search),
+        spotify.get::<Playback>(&app, "/me/player", &[]),
+    );
+    let found = found?;
+    // If it can't tell, don't risk interrupting a song.
+    let paused = playback.is_ok_and(|p| !p.is_playing);
+    let track = found.tracks.items.into_iter().next();
+    let track = Track::from(track.ok_or("No songs found.")?);
 
-/// Queues the song and skips to it, so the current playlist carries on after it.
-/// Playing it directly would replace the playlist.
-#[tauri::command]
-pub async fn play_track(
-    app: AppHandle,
-    spotify: State<'_, Spotify>,
-    track: Requested,
-) -> Result<Outcome> {
     let queued = spotify
         .post(&app, "/me/player/queue", &[("uri", &track.uri)])
         .await?;
-    eprintln!("request: adding to the queue: {}", queued.status());
+    // There's no queue when Spotify has been idle.
     if queued.status() == StatusCode::NOT_FOUND {
-        return start_idle(&app, &spotify, &track.uri)
-            .await
-            .inspect_err(|error| eprintln!("request: starting it directly: {error}"));
+        start_idle(&app, &spotify, &track.uri).await?;
+        return Ok(Request {
+            track,
+            playing: true,
+        });
     }
     check(queued)?;
 
     // The song is queued from here on, so a failure shouldn't invite a retry
-    // that would queue it twice. Skip only if that lands on this song.
-    let skipped = async {
-        if !spotify.is_next(&app, &track).await? {
-            return Ok(false);
-        }
-        let next = spotify.post(&app, "/me/player/next", &[]).await?;
-        eprintln!("request: skipping to it: {}", next.status());
-        check(next).map(|_| true)
-    };
-    Ok(match skipped.await {
-        Ok(true) => Outcome::Playing,
-        Ok(false) => Outcome::Queued,
-        Err(error) => {
-            eprintln!("queued a song but could not skip to it: {error}");
-            Outcome::Queued
-        }
-    })
+    // that would queue it twice.
+    let playing = paused
+        && spotify.skip_to(&app, &track).await.unwrap_or_else(|error| {
+            eprintln!("queued a song but could not start it: {error}");
+            false
+        });
+    Ok(Request { track, playing })
 }
 
 /// Plays a song when Spotify has nothing playing, so has no queue to add to.
-async fn start_idle(app: &AppHandle, spotify: &Spotify, uri: &str) -> Result<Outcome> {
+async fn start_idle(app: &AppHandle, spotify: &Spotify, uri: &str) -> Result<()> {
     let found: Devices = spotify.get(app, "/me/player/devices", &[]).await?;
     let mut usable: Vec<_> = found
         .devices
@@ -478,8 +469,7 @@ async fn start_idle(app: &AppHandle, spotify: &Spotify, uri: &str) -> Result<Out
         .collect();
     usable.sort_by_key(|d| d.kind != "Computer");
     let device = usable.first().ok_or("Open Spotify, then try again.")?;
-    check(spotify.start(app, uri, device.id.as_deref()).await?)?;
-    Ok(Outcome::Playing)
+    check(spotify.start(app, uri, device.id.as_deref()).await?).map(|_| ())
 }
 
 /// Goes to the previous song. Windows' own command restarts the current song
@@ -736,6 +726,21 @@ mod tests {
     fn nothing_playing_is_not_an_error() {
         let playback: Playback = serde_json::from_value(json!({})).unwrap();
         assert!(playback.context.is_none() && playback.item.is_none());
+        assert!(!playback.is_playing);
+    }
+
+    #[test]
+    fn recognises_the_requested_song_in_the_queue() {
+        let queued = |name: &str, uri: &str| -> ApiTrack {
+            serde_json::from_value(json!({
+                "name": name, "uri": uri, "artists": [{ "name": "A" }, { "name": "B" }]
+            }))
+            .unwrap()
+        };
+        let wanted = Track::from(queued("Song", "spotify:track:1"));
+        assert!(wanted.is(&queued("Song", "spotify:track:1")));
+        assert!(wanted.is(&queued("Song", "spotify:track:2")));
+        assert!(!wanted.is(&queued("Other", "spotify:track:3")));
     }
 
     #[test]
@@ -763,22 +768,5 @@ mod tests {
             1,
             "{request}"
         );
-    }
-
-    #[test]
-    fn recognises_the_requested_song_in_the_queue() {
-        let queued = |name: &str, uri: &str| -> ApiTrack {
-            serde_json::from_value(json!({
-                "name": name, "uri": uri, "artists": [{ "name": "A" }, { "name": "B" }]
-            }))
-            .unwrap()
-        };
-        let wanted: Requested = serde_json::from_value(json!({
-            "name": "Song", "artist": "A, B", "uri": "spotify:track:1", "art": null
-        }))
-        .unwrap();
-        assert!(wanted.is(&queued("Song", "spotify:track:1")));
-        assert!(wanted.is(&queued("Song", "spotify:track:2")));
-        assert!(!wanted.is(&queued("Other", "spotify:track:3")));
     }
 }

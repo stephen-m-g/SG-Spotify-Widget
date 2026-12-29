@@ -10,8 +10,6 @@ export type NowPlaying = {
   playing: boolean;
   positionMs: number;
   durationMs: number;
-  canPrevious: boolean;
-  canNext: boolean;
   /** Null if the widget hasn't seen an earlier song play. */
   previous: { name: string; artist: string; art: string | null } | null;
 };
@@ -25,15 +23,13 @@ export const demoArt = (color: string) =>
   )}`;
 
 /** Shown by `npm run dev` in a normal browser, where there is no Rust side. */
-const DEMO: NowPlaying = {
+export const DEMO: NowPlaying = {
   title: "A demo track with a title too long to fit",
   artist: "Browser Preview",
   art: demoArt("#7a4a2b"),
   playing: true,
   positionMs: 83_000,
   durationMs: 214_000,
-  canPrevious: true,
-  canNext: true,
   previous: null,
 };
 
@@ -48,8 +44,10 @@ export function useNowPlaying() {
       setTrack(DEMO);
       // Enough to try the controls: one song, and one after it.
       const act = (event: Event) => {
-        const action = (event as CustomEvent<Action>).detail;
-        if (action === "toggle") {
+        const action = (event as CustomEvent<Action | NowPlaying>).detail;
+        if (typeof action === "object") {
+          setTrack(action);
+        } else if (action === "toggle") {
           setTrack((track) => track && { ...track, playing: !track.playing });
         } else if (action === "previous") {
           setTrack(DEMO);
@@ -107,11 +105,6 @@ export function usePosition(track: NowPlaying | null) {
   }, [track]);
 
   return position;
-}
-
-export function formatTime(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 export function control(action: Action) {

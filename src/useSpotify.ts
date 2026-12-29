@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { demoArt } from "./useNowPlaying";
+import { DEMO, demoArt } from "./useNowPlaying";
 
 /** Mirrors `Track` in src-tauri/src/spotify.rs. */
 export type Track = {
@@ -9,6 +9,13 @@ export type Track = {
   artist: string;
   uri: string;
   art: string | null;
+};
+
+/** Mirrors `Request` in src-tauri/src/spotify.rs. */
+export type SongRequest = {
+  track: Track;
+  /** Started, as nothing was playing. Otherwise it's in the queue. */
+  playing: boolean;
 };
 
 /** `upcoming` starts with the next song. */
@@ -53,15 +60,22 @@ export function useConnection() {
   return { connected, connect, error };
 }
 
-export async function searchTracks(query: string): Promise<Track[]> {
-  if (isTauri()) return invoke("search_tracks", { query });
-  return [query, `${query} (Live)`, `${query} (Remix)`].map(demoTrack);
-}
-
-/** "queued" means songs that were already in the queue will play first. */
-export async function playTrack(track: Track): Promise<"playing" | "queued"> {
-  if (isTauri()) return invoke("play_track", { track });
-  return track.name.endsWith("(Live)") ? "queued" : "playing";
+/** Queues the first song found for `query`. */
+export async function requestSong(query: string): Promise<SongRequest> {
+  if (isTauri()) return invoke("request_song", { query });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  if (query === "nothing") throw "No songs found.";
+  const track = demoTrack(query);
+  // Ask for "start …" to preview a request while nothing is playing.
+  const playing = query.startsWith("start");
+  if (playing) {
+    const detail = { ...DEMO, title: track.name, art: track.art, positionMs: 0 };
+    setTimeout(
+      () => window.dispatchEvent(new CustomEvent("demo-control", { detail })),
+      600,
+    );
+  }
+  return { track, playing };
 }
 
 export async function getNeighbours(

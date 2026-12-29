@@ -36,8 +36,6 @@ pub struct NowPlaying {
     playing: bool,
     position_ms: i64,
     duration_ms: i64,
-    can_previous: bool,
-    can_next: bool,
     /// The song before this one, if the widget saw it play.
     previous: Option<Song>,
 }
@@ -238,7 +236,6 @@ fn publish(app: &AppHandle, watched: Option<&Watched>) {
 fn read(session: &Session) -> Result<NowPlaying> {
     let media = session.TryGetMediaPropertiesAsync()?.get()?;
     let info = session.GetPlaybackInfo()?;
-    let controls = info.Controls()?;
     let timeline = session.GetTimelineProperties()?;
     let playing = info.PlaybackStatus()? == PlaybackStatus::Playing;
 
@@ -260,8 +257,6 @@ fn read(session: &Session) -> Result<NowPlaying> {
         playing,
         position_ms: position_ms.clamp(0, duration_ms.max(0)),
         duration_ms,
-        can_previous: controls.IsPreviousEnabled()?,
-        can_next: controls.IsNextEnabled()?,
         previous: None, // Filled in from the history.
     })
 }
