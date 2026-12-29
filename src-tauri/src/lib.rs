@@ -1,3 +1,4 @@
+mod focus;
 mod login;
 mod media;
 mod panel;
@@ -21,8 +22,12 @@ fn control(action: media::Action) -> Result<bool, String> {
     media::control(action).map_err(|error| error.to_string())
 }
 
+/// Goes to Spotify's window, or starts it if there isn't one.
 #[tauri::command]
 fn open_spotify(app: AppHandle) -> Result<(), String> {
+    if focus::spotify() {
+        return Ok(());
+    }
     app.opener()
         .open_url("spotify:", None::<&str>)
         .map_err(|error| error.to_string())

@@ -130,6 +130,33 @@ p {
     var(--resize);
 }
 
+/* Swells while pointed at, as clicking it goes to Spotify. */
+.open .panel.lifted {
+  scale: 1.03;
+  translate: 0 -0.9px; /* It grows from the top, so this keeps it centered. */
+  transition:
+    translate 220ms ease-out,
+    scale 220ms ease-out,
+    var(--resize);
+}
+
+.panel::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1.5px #1ed760,
+    inset 0 0 9px rgb(30 215 96 / 0.45);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+}
+
+.open .panel.lifted::before {
+  opacity: 0.45;
+}
+
 /* Clips the content, but not the light running around the pill. */
 .body {
   position: relative; /* In front of the pulse. */
@@ -461,6 +488,12 @@ p {
   transition: transform 250ms linear;
 }
 
+/* Unseen, and covers what the edges leave. */
+.middle {
+  position: absolute;
+  inset: 0 60px;
+}
+
 /* Unseen until pointed at, when the song on that side peeks out. */
 .edge {
   position: absolute;
@@ -631,6 +664,11 @@ p {
   .ticker.moving > span {
     transition: none;
     animation: none;
+  }
+
+  .open .panel.lifted {
+    scale: 1;
+    translate: none;
   }
 
   .tracer,

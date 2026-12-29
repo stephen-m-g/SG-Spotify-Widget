@@ -16,7 +16,8 @@ Needs Node, Rust and the Microsoft C++ Build Tools.
 
 Press Alt+Shift+M to drop the player down from the top of the screen. Space plays
 or pauses, and the left and right arrows skip. Point at either end of it to see
-the previous or next song.
+the previous or next song, and click there to play it. Click the middle to go to
+Spotify's window.
 
 Hold the hotkey to request a song instead: type a song or artist and press Enter,
 and the first song found is added to your queue. It then shows what's playing. Esc
@@ -45,6 +46,7 @@ others are queued before it.
 - `src/` – React UI
 - `src-tauri/src/media.rs` – reads and controls Spotify through Windows
 - `src-tauri/src/panel.rs` – the hotkey and the drop-down window
+- `src-tauri/src/focus.rs` – brings Spotify's window to the front
 - `src-tauri/src/login.rs` – signing in and storing the login
 - `src-tauri/src/spotify.rs` – requests and previous/next through Spotify's API
 - `src-tauri/src/lib.rs` – the tray and the commands the UI can call

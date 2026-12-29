@@ -15,6 +15,7 @@ import Tracer from "./Tracer";
 import { useNeighbours } from "./useNeighbours";
 import {
   control,
+  openSpotify,
   useNowPlaying,
   type Action,
   type NowPlaying,
@@ -66,6 +67,8 @@ export default function Panel() {
   );
   const [heading, setHeading] = useState<Side>("next");
   const [pointed, point, dismiss] = usePointed(view.open);
+  /** Whether the mouse is between the edges, where a click goes to Spotify. */
+  const [onMiddle, setOnMiddle] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const [pulse, setPulse] = useState<Pulse | null>(null);
   const { shown, intro, setStarted } = useStarted(track);
@@ -77,6 +80,7 @@ export default function Panel() {
   // Opening shouldn't replay anything from last time.
   useLayoutEffect(() => {
     setPulse(null);
+    setOnMiddle(false);
     if (view.open) setStarted(null);
   }, [view.open]);
 
@@ -223,9 +227,14 @@ export default function Panel() {
       className={view.open ? "stage open" : "stage"}
       style={{ "--growth": `${growth}px` } as React.CSSProperties}
       inert={!view.open}
-      onMouseOver={(event) => point(event.target)}
+      onMouseOver={({ target }) => {
+        point(target);
+        setOnMiddle(target instanceof Element && target.matches("[data-middle]"));
+      }}
       onMouseOut={(event) => {
-        if (!event.relatedTarget) point(null); // Left the window.
+        if (event.relatedTarget) return;
+        point(null); // Left the window.
+        setOnMiddle(false);
       }}
       // The window is wider than the panel, so its empty parts count as away.
       onPointerDown={(event) => {
@@ -236,6 +245,7 @@ export default function Panel() {
         className={[
           "panel",
           wide && `beside-${wide}`,
+          hasKeys && onMiddle && "lifted",
         ]
           .filter(Boolean)
           .join(" ")}
@@ -253,6 +263,10 @@ export default function Panel() {
               intro={intro}
               visible={view.open}
               onSkip={skip}
+              onOpen={() => {
+                openSpotify();
+                setView(close);
+              }}
             />
           ) : (
             <Search

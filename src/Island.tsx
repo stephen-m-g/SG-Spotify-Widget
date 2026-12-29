@@ -16,6 +16,7 @@ type Props = {
   /** Whether the drop-down is open. */
   visible: boolean;
   onSkip: (side: Side) => void;
+  onOpen: () => void;
 };
 
 /** What's playing, in a pill. It's made for the keyboard: see Panel for keys. */
@@ -26,6 +27,7 @@ export default function Island({
   intro,
   visible,
   onSkip,
+  onOpen,
 }: Props) {
   const position = usePosition(track);
 
@@ -67,6 +69,14 @@ export default function Island({
       <div className="line">
         <div style={{ transform: `scaleX(${progress})` }} />
       </div>
+      <button
+        className="middle"
+        tabIndex={-1}
+        onMouseDown={(event) => event.preventDefault()}
+        data-middle
+        onClick={onOpen}
+        aria-label="Go to Spotify"
+      />
       {(["previous", "next"] as const).map((side) => (
         <button
           key={side}
