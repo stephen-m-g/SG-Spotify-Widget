@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { NowPlaying } from "./useNowPlaying";
 import { getNeighbours } from "./useSpotify";
 
@@ -55,6 +55,13 @@ export function useNeighbours(
     if (ahead) loadCovers(ahead);
   }, [ahead?.map((song) => song.art).join()]);
 
+  /** A request changes what's next, so forget that until it's looked up. */
+  const [requests, setRequests] = useState(0);
+  const refresh = useCallback(() => {
+    setKnown((known) => known && { ...known, upcoming: null });
+    setRequests((count) => count + 1);
+  }, []);
+
   const current = now && `${now.current.name}\n${now.current.artist}`;
   // While closed, only look up what isn't already known.
   const upToDate = !open && complete && now.upcoming!.length > 2;
@@ -105,7 +112,7 @@ export function useNeighbours(
       latest = false;
       clearTimeout(timer);
     };
-  }, [connected, current, needsPrevious, open, upToDate]);
+  }, [connected, current, needsPrevious, open, upToDate, requests]);
 
   // Hold both back until both are known, so they appear together.
   const ready =
@@ -118,6 +125,7 @@ export function useNeighbours(
     /** Still being looked up. */
     loading: !ready,
     error,
+    refresh,
   };
 }
 

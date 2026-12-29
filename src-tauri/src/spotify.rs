@@ -21,6 +21,8 @@ pub struct Spotify {
     http: Client,
     /// Held while refreshing, so two requests can't both spend a refresh token.
     access: Mutex<Option<Access>>,
+    /// The last request, until it shows up in the queue.
+    requested: Mutex<Option<Requested>>,
 }
 
 struct Access {
@@ -42,7 +44,7 @@ struct TokenError {
 }
 
 /// A track as Spotify sends it. Podcast episodes have no artists or album.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ApiTrack {
     name: String,
     uri: String,
@@ -52,18 +54,18 @@ struct ApiTrack {
     album: Album,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Artist {
     name: String,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 struct Album {
     #[serde(default)]
     images: Vec<Image>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Image {
     url: String,
 }
@@ -162,6 +164,24 @@ pub struct Neighbours {
     upcoming: Vec<Track>,
 }
 
+/// A song that was just added to the queue. Spotify takes a moment to include it
+/// when asked what's next.
+struct Requested {
+    track: ApiTrack,
+    /// How often it was coming up already, such as later in the playlist.
+    before: usize,
+}
+
+impl Requested {
+    fn count(track: &ApiTrack, queue: &[ApiTrack]) -> usize {
+        queue.iter().filter(|t| t.is(track)).count()
+    }
+
+    fn is_in(&self, queue: &[ApiTrack]) -> bool {
+        Self::count(&self.track, queue) > self.before
+    }
+}
+
 impl ApiTrack {
     /// Spotify may swap in another release of the same song, with its own URI.
     fn is(&self, other: &ApiTrack) -> bool {
@@ -205,6 +225,7 @@ impl Spotify {
                 .build()
                 .expect("HTTP client"),
             access: Mutex::new(None),
+            requested: Mutex::new(None),
         }
     }
 
@@ -426,15 +447,21 @@ pub async fn request_song(
 ) -> Result<Request> {
     let query: String = query.chars().take(250).collect(); // Spotify's maximum.
     let search = [("q", query.as_str()), ("type", "track"), ("limit", "4")];
-    let (found, playback) = tokio::join!(
+    let (found, playback, queue) = tokio::join!(
         spotify.get::<SearchResponse>(&app, "/search", &search),
         spotify.get::<Playback>(&app, "/me/player", &[]),
+        spotify.get::<Queue>(&app, "/me/player/queue", &[]),
     );
     let found = found?;
     // If it can't tell, don't risk interrupting a song.
     let paused = playback.is_ok_and(|p| !p.is_playing);
     let track = found.tracks.items.into_iter().next();
-    let track = Track::from(track.ok_or("No songs found.")?);
+    let track = track.ok_or("No songs found.")?;
+    let requested = Requested {
+        before: queue.map_or(0, |found| Requested::count(&track, &found.queue)),
+        track: track.clone(),
+    };
+    let track = Track::from(track);
 
     let queued = spotify
         .post(&app, "/me/player/queue", &[("uri", &track.uri)])
@@ -456,6 +483,9 @@ pub async fn request_song(
             eprintln!("queued a song but could not start it: {error}");
             false
         });
+    if !playing {
+        *spotify.requested.lock().await = Some(requested);
+    }
     Ok(Request { track, playing })
 }
 
@@ -517,7 +547,7 @@ pub async fn neighbours(
 }
 
 /// The queue after the song Windows says is playing. Spotify's API can trail a
-/// skip by a moment, so give it time to catch up.
+/// skip or a request by a moment, so give it time to catch up.
 async fn upcoming(
     app: &AppHandle,
     spotify: &Spotify,
@@ -527,11 +557,27 @@ async fn upcoming(
     loop {
         let found: Queue = spotify.get(app, "/me/player/queue", &[]).await?;
         tries += 1;
-        match found.after(latest.title().as_deref()) {
-            Ok(upcoming) => return Ok(upcoming),
+        let title = latest.title();
+        let found = found.after(title.as_deref());
+
+        let mut requested = spotify.requested.lock().await;
+        let waiting = requested.as_ref().is_some_and(|requested| {
+            let started = title.as_ref() == Some(&requested.track.name);
+            let (Ok(queue) | Err(queue)) = &found;
+            !started && !requested.is_in(queue)
+        });
+        // It may be too far down the queue to be listed, so don't wait forever.
+        if !waiting || tries == 12 {
+            *requested = None;
+        }
+        let waiting = requested.is_some();
+        drop(requested);
+
+        match found {
+            Ok(upcoming) if !waiting => return Ok(upcoming),
             // The names may just be written differently, so trust Spotify.
-            Err(queue) if tries == 5 => return Ok(queue),
-            Err(_) => tokio::time::sleep(Duration::from_millis(400)).await,
+            Err(queue) if !waiting && tries >= 5 => return Ok(queue),
+            _ => tokio::time::sleep(Duration::from_millis(400)).await,
         }
     }
 }
@@ -741,6 +787,19 @@ mod tests {
         assert!(wanted.is(&queued("Song", "spotify:track:1")));
         assert!(wanted.is(&queued("Song", "spotify:track:2")));
         assert!(!wanted.is(&queued("Other", "spotify:track:3")));
+    }
+
+    #[test]
+    fn waits_for_a_request_to_join_the_queue() {
+        let requested = |before| Requested {
+            track: tracks(&["wanted"]).pop().unwrap(),
+            before,
+        };
+        assert!(!requested(0).is_in(&tracks(&["a", "b"])));
+        assert!(requested(0).is_in(&tracks(&["wanted", "a", "b"])));
+        // It was already further down the playlist.
+        assert!(!requested(1).is_in(&tracks(&["a", "wanted"])));
+        assert!(requested(1).is_in(&tracks(&["wanted", "a", "wanted"])));
     }
 
     #[test]

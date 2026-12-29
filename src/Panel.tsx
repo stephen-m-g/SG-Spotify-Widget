@@ -273,7 +273,10 @@ export default function Panel() {
               open={view.open}
               connected={connected}
               onStarted={start}
-              onQueued={() => runPulse("both")}
+              onQueued={() => {
+                runPulse("both");
+                songs.refresh();
+              }}
               onShown={showPlayer}
               onClose={() => setView(close)}
             />
