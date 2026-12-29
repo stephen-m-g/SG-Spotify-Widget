@@ -76,6 +76,40 @@ struct SearchResponse {
 #[derive(Deserialize)]
 struct Page<T> {
     items: Vec<T>,
+    /// Where to find the next page, if there is one.
+    next: Option<String>,
+}
+
+/// A playlist wraps each of its songs, and an album doesn't.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Listed {
+    // First, because anything matches a variant whose fields are all optional.
+    InAlbum(ApiTrack),
+    InPlaylist { item: Option<ApiTrack> },
+}
+
+impl Listed {
+    fn track(self) -> Option<ApiTrack> {
+        match self {
+            Self::InPlaylist { item } => item,
+            Self::InAlbum(track) => Some(track),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Playback {
+    #[serde(default)]
+    shuffle_state: bool,
+    context: Option<Context>,
+    item: Option<ApiTrack>,
+}
+
+/// The playlist, album or similar that a song is playing from.
+#[derive(Deserialize)]
+struct Context {
+    uri: String,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +121,7 @@ struct Queue {
 #[derive(Deserialize)]
 struct Played {
     track: ApiTrack,
+    context: Option<Context>,
 }
 
 #[derive(Deserialize)]
@@ -137,10 +172,15 @@ pub enum Outcome {
 #[derive(Serialize)]
 pub struct Neighbours {
     previous: Option<Track>,
-    next: Option<Track>,
+    upcoming: Vec<Track>,
 }
 
 impl ApiTrack {
+    /// Spotify may swap in another release of the same song, with its own URI.
+    fn is(&self, other: &ApiTrack) -> bool {
+        self.uri == other.uri || (self.name == other.name && self.artist() == other.artist())
+    }
+
     fn artist(&self) -> String {
         let names: Vec<_> = self.artists.iter().map(|a| a.name.as_str()).collect();
         names.join(", ")
@@ -153,8 +193,12 @@ impl From<ApiTrack> for Track {
             artist: track.artist(),
             name: track.name,
             uri: track.uri,
-            // Spotify lists images largest first, and the UI shows thumbnails.
-            art: track.album.images.into_iter().last().map(|i| i.url),
+            // Spotify lists images largest first, usually 640, 300 and 64 pixels.
+            art: {
+                let mut images = track.album.images;
+                let middle = images.len() / 2;
+                (!images.is_empty()).then(|| images.swap_remove(middle).url)
+            },
         }
     }
 }
@@ -237,7 +281,13 @@ impl Spotify {
             .send()
             .await
             .map_err(offline)?;
-        check(response)?.json().await.map_err(unexpected)
+        let response = check(response)?;
+        // Spotify has nothing to say, such as when nothing is playing.
+        if response.status() == StatusCode::NO_CONTENT {
+            return serde_json::from_value(json!({}))
+                .map_err(|_| "Nothing is playing on Spotify.".into());
+        }
+        response.json().await.map_err(unexpected)
     }
 
     async fn start(&self, app: &AppHandle, uri: &str, device: Option<&str>) -> Result<Response> {
@@ -291,8 +341,8 @@ impl Spotify {
     }
 }
 
-/// Spotify answers "411 Length Required" to a POST without a Content-Length,
-/// and reqwest leaves it out when there is no body.
+/// Spotify answers "411 Length Required" to a POST without a
+/// Content-Length, and reqwest leaves it out when there is no body.
 fn empty_post(http: &Client, url: &str) -> RequestBuilder {
     http.post(url).header(CONTENT_LENGTH, 0)
 }
@@ -302,7 +352,7 @@ fn offline(_: reqwest::Error) -> String {
 }
 
 fn unexpected(error: reqwest::Error) -> String {
-    eprintln!("unexpected reply from Spotify: {error}");
+    eprintln!("unexpected reply from Spotify: {error:?}");
     "Spotify sent a reply this widget doesn't understand.".into()
 }
 
@@ -449,8 +499,8 @@ pub async fn previous_track(app: AppHandle, spotify: State<'_, Spotify>) -> Resu
         .map_err(|error| error.to_string())
 }
 
-/// The next song and, if `with_previous`, the last one played before the widget
-/// started watching.
+/// The songs coming up and, if `with_previous`, the one before this. Asking for
+/// that is only needed when the widget didn't see it play.
 #[tauri::command]
 pub async fn neighbours(
     app: AppHandle,
@@ -458,40 +508,153 @@ pub async fn neighbours(
     latest: State<'_, media::Latest>,
     with_previous: bool,
 ) -> Result<Neighbours> {
-    let previous = async {
-        if !with_previous {
-            return Ok(None);
-        }
-        let history: Page<Played> = spotify
-            .get(&app, "/me/player/recently-played", &[("limit", "20")])
-            .await?;
-        let mut tracks = history.items.into_iter().map(|p| p.track);
-        Result::Ok(tracks.find(|t| !latest.has_seen(&t.name)))
+    let upcoming = upcoming(&app, &spotify, &latest).await?;
+    let previous = if with_previous {
+        // Not worth losing the next song over.
+        previous(&app, &spotify, &latest, upcoming.first())
+            .await
+            .unwrap_or_else(|error| {
+                eprintln!("could not look up the previous song: {error}");
+                None
+            })
+    } else {
+        None
     };
-    let (next, previous) = tokio::try_join!(next_track(&app, &spotify, &latest), previous)?;
     Ok(Neighbours {
         previous: previous.map(Track::from),
-        next: next.map(Track::from),
+        upcoming: upcoming.into_iter().map(Track::from).collect(),
     })
 }
 
-/// Spotify's queue can trail a skip by a moment, so give it time to catch up
-/// with the song Windows says is playing.
-async fn next_track(
+/// The queue after the song Windows says is playing. Spotify's API can trail a
+/// skip by a moment, so give it time to catch up.
+async fn upcoming(
     app: &AppHandle,
     spotify: &Spotify,
     latest: &media::Latest,
-) -> Result<Option<ApiTrack>> {
+) -> Result<Vec<ApiTrack>> {
     let mut tries = 0;
     loop {
         let found: Queue = spotify.get(app, "/me/player/queue", &[]).await?;
         tries += 1;
-        let caught_up = found.currently_playing.map(|t| t.name) == latest.title();
-        if caught_up || tries == 3 {
-            return Ok(found.queue.into_iter().next());
+        match found.after(latest.title().as_deref()) {
+            Ok(upcoming) => return Ok(upcoming),
+            // The names may just be written differently, so trust Spotify.
+            Err(queue) if tries == 5 => return Ok(queue),
+            Err(_) => tokio::time::sleep(Duration::from_millis(400)).await,
         }
-        tokio::time::sleep(Duration::from_millis(400)).await;
     }
+}
+
+impl Queue {
+    /// What follows the song called `title`, or the whole queue as an error if
+    /// that song isn't in it.
+    fn after(mut self, title: Option<&str>) -> std::result::Result<Vec<ApiTrack>, Vec<ApiTrack>> {
+        if self.currently_playing.as_ref().map(|t| t.name.as_str()) == title {
+            return Ok(self.queue);
+        }
+        match self
+            .queue
+            .iter()
+            .position(|t| Some(t.name.as_str()) == title)
+        {
+            Some(place) => Ok(self.queue.split_off(place + 1)),
+            None => Err(self.queue),
+        }
+    }
+}
+
+/// The song before this one in its playlist or album. When shuffling, or if the
+/// list can't be read, it's the last song played from there.
+async fn previous(
+    app: &AppHandle,
+    spotify: &Spotify,
+    latest: &media::Latest,
+    next: Option<&ApiTrack>,
+) -> Result<Option<ApiTrack>> {
+    let playback: Playback = spotify.get(app, "/me/player", &[]).await?;
+    let (Some(context), Some(current)) = (playback.context, playback.item) else {
+        return Ok(None);
+    };
+    if !playback.shuffle_state {
+        match in_list(app, spotify, &context.uri, &current, next).await {
+            Ok(Place::After(track)) => {
+                return Ok(Some(ApiTrack {
+                    // Songs listed for an album leave out the album itself.
+                    album: if track.album.images.is_empty() {
+                        current.album
+                    } else {
+                        track.album
+                    },
+                    ..*track
+                }));
+            }
+            Ok(Place::First) => return Ok(None),
+            Ok(Place::Unknown) => {}
+            Err(error) => eprintln!("could not read the playlist or album: {error}"),
+        }
+    }
+    let history: Page<Played> = spotify
+        .get(app, "/me/player/recently-played", &[("limit", "20")])
+        .await?;
+    Ok(history
+        .items
+        .into_iter()
+        .filter(|p| p.context.as_ref().is_some_and(|c| c.uri == context.uri))
+        .map(|p| p.track)
+        .find(|t| !t.is(&current) && !latest.has_seen(&t.name)))
+}
+
+/// Where the current song is in a playlist or album.
+enum Place {
+    First,
+    After(Box<ApiTrack>),
+    Unknown,
+}
+
+/// Long playlists are read a page at a time, and only this far.
+const MAX_PAGES: usize = 10;
+
+async fn in_list(
+    app: &AppHandle,
+    spotify: &Spotify,
+    context: &str,
+    current: &ApiTrack,
+    next: Option<&ApiTrack>,
+) -> Result<Place> {
+    let mut parts = context.split(':').skip(1);
+    let (path, size) = match (parts.next(), parts.next()) {
+        (Some("playlist"), Some(id)) => (format!("/playlists/{id}/items"), 100),
+        (Some("album"), Some(id)) => (format!("/albums/{id}/tracks"), 50),
+        _ => return Ok(Place::Unknown),
+    };
+    let mut tracks: Vec<ApiTrack> = Vec::new();
+    for page in 0..MAX_PAGES {
+        let (limit, offset) = (size.to_string(), (page * size).to_string());
+        let found: Page<Listed> = spotify
+            .get(app, &path, &[("limit", &limit), ("offset", &offset)])
+            .await?;
+        tracks.extend(found.items.into_iter().filter_map(Listed::track));
+        if let Some(place) = place(&tracks, current, next) {
+            return Ok(match place.checked_sub(1) {
+                Some(before) => Place::After(Box::new(tracks.swap_remove(before))),
+                None => Place::First,
+            });
+        }
+        if found.next.is_none() {
+            break;
+        }
+    }
+    Ok(Place::Unknown)
+}
+
+/// Finds `current` by the song after it as well. The user may have sorted the
+/// playlist differently in Spotify, and then its order here means nothing.
+fn place(tracks: &[ApiTrack], current: &ApiTrack, next: Option<&ApiTrack>) -> Option<usize> {
+    let next = next?;
+    tracks
+        .windows(2)
+        .position(|pair| pair[0].is(current) && pair[1].is(next))
 }
 
 #[cfg(test)]
@@ -517,6 +680,62 @@ mod tests {
         assert_eq!(tracks[0].art.as_deref(), Some("small"));
         assert_eq!(tracks[1].name, "Episode");
         assert_eq!(tracks[1].art, None);
+    }
+
+    fn tracks(names: &[&str]) -> Vec<ApiTrack> {
+        let track = |name| json!({ "name": name, "uri": format!("spotify:track:{name}") });
+        serde_json::from_value(names.iter().map(track).collect()).unwrap()
+    }
+
+    fn names(tracks: &[ApiTrack]) -> Vec<&str> {
+        tracks.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn reads_the_queue_from_the_song_windows_reports() {
+        let queue = || Queue {
+            currently_playing: tracks(&["a"]).pop(),
+            queue: tracks(&["b", "c", "d"]),
+        };
+        assert_eq!(
+            names(&queue().after(Some("a")).ok().unwrap()),
+            ["b", "c", "d"]
+        );
+        assert_eq!(names(&queue().after(Some("c")).ok().unwrap()), ["d"]);
+        assert!(queue().after(Some("z")).is_err());
+    }
+
+    #[test]
+    fn places_a_song_only_if_the_next_one_agrees() {
+        let list = tracks(&["a", "b", "x", "b", "c"]);
+        let find = |current: &str, next: &str| {
+            place(&list, &tracks(&[current])[0], tracks(&[next]).first())
+        };
+        assert_eq!(find("b", "c"), Some(3));
+        assert_eq!(find("a", "b"), Some(0));
+        assert_eq!(find("a", "c"), None);
+        assert_eq!(place(&list, &list[1], None), None);
+    }
+
+    #[test]
+    fn reads_songs_from_playlists_and_albums() {
+        let page: Page<Listed> = serde_json::from_value(json!({
+            "next": null,
+            "items": [
+                { "added_at": "", "item": { "name": "a", "uri": "1" } },
+                { "added_at": "", "item": null },
+                { "name": "b", "uri": "2", "artists": [] }
+            ]
+        }))
+        .unwrap();
+        let found: Vec<_> = page.items.into_iter().filter_map(Listed::track).collect();
+        assert_eq!(names(&found), ["a", "b"]);
+    }
+
+    #[test]
+    fn nothing_playing_is_not_an_error() {
+        let playback: Playback = serde_json::from_value(json!({})).unwrap();
+        assert!(playback.context.is_none() && playback.item.is_none());
     }
 
     #[test]

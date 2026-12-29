@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { demoArt } from "./useNowPlaying";
 
 /** Mirrors `Track` in src-tauri/src/spotify.rs. */
 export type Track = {
@@ -10,13 +11,14 @@ export type Track = {
   art: string | null;
 };
 
-export type Neighbours = { previous: Track | null; next: Track | null };
+/** `upcoming` starts with the next song. */
+export type Neighbours = { previous: Track | null; upcoming: Track[] };
 
 const demoTrack = (name: string): Track => ({
   name,
   artist: "Browser Preview",
   uri: `demo:${name}`,
-  art: null,
+  art: demoArt(name.length % 2 ? "#2f5d62" : "#6b3a5b"),
 });
 
 /** In a browser, /?panel&connected previews the panel with an account. */
@@ -66,5 +68,8 @@ export async function getNeighbours(
   withPrevious: boolean,
 ): Promise<Neighbours> {
   if (isTauri()) return invoke("neighbours", { withPrevious });
-  return { previous: demoTrack("The last song"), next: demoTrack("The next") };
+  return {
+    previous: demoTrack("The last song"),
+    upcoming: [demoTrack("The next"), demoTrack("One after")],
+  };
 }

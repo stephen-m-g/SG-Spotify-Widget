@@ -29,7 +29,7 @@
       {
         "label": "panel",
         "title": "Now Playing Panel",
-        "width": 380,
+        "width": 640,
         "height": 320,
         "visible": false,
         "resizable": false,

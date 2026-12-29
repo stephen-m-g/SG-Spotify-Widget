@@ -15,8 +15,11 @@ Needs Node, Rust and the Microsoft C++ Build Tools.
 
 Drag the card to move it. Quit, or keep it on top, from the tray icon.
 
-Press Alt+Shift+M to drop the player down from the top of the screen. Hold it
-to search for a song instead. Esc or clicking away closes either one.
+Press Alt+Shift+M to drop the player down from the top of the screen. Space plays
+or pauses, and the left and right arrows skip. Point at either end of it to see
+the previous or next song. Hold the hotkey
+to search for a song instead. Esc or clicking away closes either one. When run with
+`tauri dev` the hotkey is Alt+Shift+N, so it can run beside the installed widget.
 
 ## Connecting Spotify
 

@@ -169,31 +169,401 @@ p {
   font-weight: 600;
 }
 
+/* Fills the drop-down's window, with room beside the pill for previews. */
+.stage {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  height: 100%;
+  padding-top: 10px;
+  /* The pill and a preview resize against each other, so they share a timing. */
+  --resize-time: 340ms cubic-bezier(0.4, 0, 0.1, 1);
+  --resize:
+    width var(--resize-time), margin var(--resize-time);
+}
+
+/* Black, with a faint lit rim so the edge reads as glass on dark windows too. */
+.panel,
+.peek {
+  background: #000;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.1),
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 6px 20px rgb(0 0 0 / 0.3);
+}
+
+/*
+ * Drops in while growing to full size, with a slight swell as it lands. The
+ * content follows a moment later, once there's room for it.
+ */
 .panel {
-  width: 380px;
+  position: relative;
+  width: 330px;
+  border-radius: 30px;
+  transform-origin: top;
+  translate: 0 calc(-100% - 40px);
+  scale: 0.4;
+  transition:
+    translate 240ms cubic-bezier(0.5, 0, 0.9, 0.5),
+    scale 240ms ease-in,
+    var(--resize);
+}
+
+/* Shrinks from one side only. The margin takes up what the width gives, so the
+   far edge stays exactly where it was. */
+.panel.beside-next {
+  width: calc(330px - var(--growth));
+  margin-right: var(--growth);
+}
+
+.panel.beside-previous {
+  width: calc(330px - var(--growth));
+  margin-left: var(--growth);
+}
+
+.panel.search-mode {
+  width: 360px;
+}
+
+.open .panel {
+  translate: none;
+  scale: 1;
+  transition:
+    translate 420ms cubic-bezier(0.3, 0.8, 0.3, 1),
+    scale 560ms cubic-bezier(0.35, 1.3, 0.5, 1),
+    var(--resize);
+}
+
+/* Clips the content, but not the light running around the pill. */
+.body {
+  position: relative; /* In front of the pulse. */
   overflow: hidden;
-  /* Flush with the screen edge, so it reads as coming out of the bezel. */
-  border-radius: 0 0 24px 24px;
-  background: var(--card);
-  transform: translateY(-100%);
-  transition: transform 220ms cubic-bezier(0.4, 0, 1, 1);
+  border-radius: inherit;
 }
 
-.panel.open {
-  transform: none;
-  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+.panel > .body {
+  opacity: 0;
+  transition: opacity 120ms ease-in;
 }
 
-.panel .card {
-  border-radius: 0;
+.open .panel > .body {
+  opacity: 1;
+  transition: opacity 260ms ease-out 180ms;
+}
+
+/* A flat green line that runs around the pill's edge once, as it opens. */
+.tracer {
+  position: absolute;
+  /* Just inside the edge, so the color sits against the black. */
+  inset: 1px;
+  width: calc(100% - 2px);
+  height: calc(100% - 2px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+/*
+ * One dash, then a gap too long to repeat. Each layer moves by the same amount,
+ * from just before the start until the longest tail has gone past the end.
+ */
+.tracer rect {
+  fill: none;
+  stroke: #1ed760;
+  stroke-width: 1.5px;
+  stroke-dasharray: var(--length) 300px;
+  stroke-dashoffset: var(--length);
+  opacity: 0.16;
+  animation: trace 1050ms cubic-bezier(0.4, 0.1, 0.4, 0.95) 180ms both;
+}
+
+@keyframes trace {
+  to {
+    stroke-dashoffset: calc(var(--length) - 134px);
+  }
+}
+
+/*
+ * The border lights up green on the side that a skip went towards, with a
+ * little of it spilling onto the black. The mask is strongest around the whole
+ * rounded end, then fades along the pill almost in a straight line. Its slight
+ * curve is from the circle being so much bigger than the pill.
+ */
+.pulse {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* Only its own end, or the far side of the circle would light the other. */
+  width: 110px;
+  box-shadow:
+    inset 0 0 0 1.5px #1ed760,
+    inset 0 0 9px rgb(30 215 96 / 0.45);
+  mask-image: radial-gradient(
+    circle 160px at var(--center) 50%,
+    transparent 54px,
+    rgb(0 0 0 / 0.12) 74px,
+    #000 137px
+  );
+  opacity: 0;
+  pointer-events: none;
+  animation: pulse 520ms ease-out;
+}
+
+.pulse.next {
+  right: 0;
+  border-radius: 0 30px 30px 0;
+  --center: calc(100% - 160px);
+}
+
+.pulse.previous {
+  left: 0;
+  border-radius: 30px 0 0 30px;
+  --center: 160px;
+}
+
+@keyframes pulse {
+  28% {
+    opacity: 1;
+  }
+}
+
+.island {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 60px;
+  /* Less on the right, as the sphere is a little smaller than its box. Both
+     ends then look 24px in, in line with the progress bar. */
+  padding: 0 20px 9px 24px;
+}
+
+/* No progress bar to leave room for. */
+.island.idle {
+  padding: 0 20px;
+}
+
+.island > p {
+  flex: 1;
+  padding-left: 6px;
+}
+
+.playing,
+.peek {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.playing {
+  flex: 1;
+  animation: arrive 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.playing > div,
+.peek > div {
+  min-width: 0;
+}
+
+.from-next {
+  --from: 18px;
+}
+
+.from-previous {
+  --from: -18px;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: var(--from);
+  }
+}
+
+.playing img,
+.playing .no-art,
+.peek img {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: #2a2a2a;
+  object-fit: cover;
+}
+
+.playing h1,
+.peek h1 {
+  font-size: 13px;
+  line-height: 17px;
+}
+
+.playing p,
+.peek p {
+  color: rgb(255 255 255 / 0.55);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+/*
+ * A title too long to fit scrolls forever. It holds two copies, and moving by
+ * exactly one of them lands back where it started, so the loop has no seam.
+ */
+.ticker {
+  text-overflow: clip;
+}
+
+.ticker > span {
+  display: inline-flex;
+}
+
+.ticker.moving {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 6px calc(100% - 14px),
+    transparent
+  );
+}
+
+.ticker.moving > span {
+  animation: ticker var(--time) linear infinite;
+}
+
+.ticker.moving > span > span {
+  flex: none;
+  padding-right: 36px;
+}
+
+@keyframes ticker {
+  to {
+    translate: -50%;
+  }
+}
+
+/* The canvas overhangs, so the haze can spread without taking up room. */
+.orb {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -7px;
+}
+
+.line {
+  position: absolute;
+  /* Lines up with the cover and the sphere's visible edge. */
+  right: 24px;
+  bottom: 10px;
+  left: 24px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: rgb(255 255 255 / 0.16);
+}
+
+.line div {
+  height: 100%;
+  background: rgb(255 255 255 / 0.85);
+  transform-origin: left;
+  transition: transform 250ms linear;
+}
+
+/* Unseen until pointed at, when the song on that side peeks out. */
+.edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 60px;
+}
+
+.edge.previous {
+  left: 0;
+}
+
+.edge.next {
+  right: 0;
+}
+
+.peek {
+  position: absolute;
+  top: 16px;
+  width: 120px;
+  height: 48px;
+  padding: 0 18px 0 11px;
+  border-radius: 27px;
+  /* Lighter than the main pill, so it reads as secondary. */
+  background: rgb(0 0 0 / 0.68);
+  text-align: left;
+  transition:
+    width var(--resize-time),
+    height var(--resize-time),
+    top var(--resize-time),
+    background var(--resize-time),
+    opacity 180ms ease-out,
+    scale 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    translate 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 180ms;
+}
+
+.peek.hidden {
+  visibility: hidden;
+  opacity: 0;
+  scale: 0.7;
+  translate: var(--tuck);
+  pointer-events: none;
+}
+
+.peek.wide {
+  top: 13px;
+  width: calc(120px + var(--growth));
+  height: 54px;
+  background: #000;
+}
+
+/* Covers the gap, so the mouse can cross from the pill without losing it. */
+.peek::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  content: "";
+}
+
+/* Held by their outer edges, so they expand toward the pill. */
+.peek.previous {
+  left: calc(50% - 165px - 8px - 120px);
+  transform-origin: right;
+  --tuck: 24px;
+}
+
+.peek.previous::before {
+  left: 100%;
+}
+
+.peek.next {
+  right: calc(50% - 165px - 8px - 120px);
+  transform-origin: left;
+  --tuck: -24px;
+}
+
+.peek.next::before {
+  right: 100%;
+}
+
+.peek p {
+  color: rgb(255 255 255 / 0.75);
+}
+
+.peek > div:first-child {
+  padding-left: 8px;
 }
 
 .search {
   display: flex;
   align-items: center;
-  gap: 16px;
-  height: 76px;
-  padding: 16px;
+  gap: 12px;
+  height: 60px;
+  padding: 0 12px 0 20px;
 }
 
 .results {
@@ -246,31 +616,13 @@ p {
   font-size: 12px;
 }
 
-.up-next {
-  padding: 12px 16px 16px;
-  font-size: 13px;
-  line-height: 22px;
-}
-
-.up-next div {
-  display: flex;
-  gap: 12px;
-}
-
-.up-next dt {
-  flex: none;
-  width: 60px;
-  color: var(--ink-soft);
-}
-
-.up-next dd {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.panel .open-button {
+  border-radius: 15px;
+  font-size: 12px;
 }
 
 .note {
-  padding: 4px 16px 16px;
+  padding: 0 20px 16px;
   white-space: normal;
 }
 
@@ -279,7 +631,7 @@ p {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 16px 16px;
+  padding: 6px 20px 16px;
 }
 
 .connect p {
@@ -302,7 +654,7 @@ p {
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 18px;
+  font-size: 15px;
   user-select: text;
 }
 
@@ -312,7 +664,18 @@ p {
 
 @media (prefers-reduced-motion: reduce) {
   .panel,
-  .panel.open {
+  .open .panel,
+  .panel > .body,
+  .open .panel > .body,
+  .playing,
+  .peek,
+  .ticker.moving > span {
     transition: none;
+    animation: none;
+  }
+
+  .tracer,
+  .pulse {
+    display: none;
   }
 }

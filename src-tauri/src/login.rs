@@ -19,8 +19,9 @@ pub const CLIENT_ID: &str = "b779730b25534d6388ee22e060d05d23";
 pub const REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
 const ADDRESS: &str = "127.0.0.1:43821";
 
-const SCOPES: &str =
-    "user-read-playback-state user-modify-playback-state user-read-recently-played";
+/// `playlist-read-private` finds the song before this one in a private playlist.
+const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
+    user-read-recently-played playlist-read-private";
 const SIGN_IN_WITHIN: Duration = Duration::from_secs(180);
 
 type Result<T> = std::result::Result<T, String>;

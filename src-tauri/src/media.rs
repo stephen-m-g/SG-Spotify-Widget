@@ -42,11 +42,21 @@ pub struct NowPlaying {
     previous: Option<Song>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Song {
     name: String,
     artist: String,
+    art: Option<String>,
 }
+
+impl Song {
+    fn is(&self, other: &Song) -> bool {
+        self.name == other.name && self.artist == other.artist
+    }
+}
+
+/// Each remembered song holds its cover, so don't keep them all day.
+const MAX_PAST: usize = 50;
 
 /// The songs seen since the widget started. Spotify's own history can miss
 /// skipped songs, so it can't say what came before this one.
@@ -60,14 +70,24 @@ struct History {
 impl History {
     fn visit(&mut self, song: Song) {
         // The title is briefly empty while Spotify changes song.
-        if song.name.is_empty() || self.current.as_ref() == Some(&song) {
+        if song.name.is_empty() {
+            return;
+        }
+        if let Some(current) = self.current.as_mut().filter(|c| c.is(&song)) {
+            // The cover can arrive after the title.
+            if song.art.is_some() {
+                current.art = song.art;
+            }
             return;
         }
         self.seen.insert(song.name.clone());
-        if self.past.last() == Some(&song) {
+        if self.past.last().is_some_and(|last| last.is(&song)) {
             self.past.pop(); // Went back.
         } else {
             self.past.extend(self.current.take());
+            if self.past.len() > MAX_PAST {
+                self.past.remove(0);
+            }
         }
         self.current = Some(song);
     }
@@ -207,6 +227,7 @@ fn publish(app: &AppHandle, watched: Option<&Watched>) {
         history.visit(Song {
             name: playing.title.clone(),
             artist: playing.artist.clone(),
+            art: playing.art.clone(),
         });
         playing.previous = history.past.last().cloned();
     }
@@ -284,6 +305,7 @@ mod tests {
         let song = |name: &str| Song {
             name: name.into(),
             artist: "Artist".into(),
+            art: None,
         };
         let mut history = History::default();
         let mut previous_after = |name: &str| {
@@ -299,5 +321,20 @@ mod tests {
         assert_eq!(previous_after("a"), None);
         assert_eq!(previous_after("b").as_deref(), Some("a"));
         assert!(history.seen.contains("c"));
+    }
+
+    #[test]
+    fn history_keeps_a_cover_that_arrives_late() {
+        let song = |name: &str, art: Option<&str>| Song {
+            name: name.into(),
+            artist: "Artist".into(),
+            art: art.map(Into::into),
+        };
+        let mut history = History::default();
+        history.visit(song("a", None));
+        history.visit(song("a", Some("cover")));
+        history.visit(song("a", None));
+        history.visit(song("b", None));
+        assert_eq!(history.past[0].art.as_deref(), Some("cover"));
     }
 }

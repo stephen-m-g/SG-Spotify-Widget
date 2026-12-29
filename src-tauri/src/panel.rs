@@ -8,7 +8,12 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub const LABEL: &str = "panel";
-const HOTKEY: &str = "Alt+Shift+M";
+/// Development builds use their own, so they can run beside an installed widget.
+const HOTKEY: &str = if cfg!(debug_assertions) {
+    "Alt+Shift+N"
+} else {
+    "Alt+Shift+M"
+};
 const HOLD_AFTER: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, PartialEq)]
