@@ -7,6 +7,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+use crate::together::{self, Ask};
+
 pub const LABEL: &str = "panel";
 /// Development builds use their own, so they can run beside an installed widget.
 const HOTKEY: &str = if cfg!(debug_assertions) {
@@ -65,12 +67,32 @@ pub fn register_hotkey(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
 
 /// Shows the window, then lets the UI decide what the gesture does and animate it.
 fn open(app: &AppHandle, gesture: &str) {
-    if let Err(error) = show(app).and_then(|()| app.emit_to(LABEL, "hotkey", gesture)) {
+    if let Err(error) = show(app, true).and_then(|()| app.emit_to(LABEL, "hotkey", gesture)) {
         eprintln!("could not open the panel: {error}");
     }
 }
 
-fn show(app: &AppHandle) -> tauri::Result<()> {
+/// Opens and closes along with the other widgets.
+pub fn join_widgets(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Ok(());
+    };
+    let app = app.clone();
+    together::join(window.hwnd()?.0, true, move |ask| {
+        let done = match ask {
+            Ask::Open { in_front } => {
+                show(&app, in_front).and_then(|()| app.emit_to(LABEL, "open", ()))
+            }
+            Ask::Close => app.emit_to(LABEL, "close", ()),
+        };
+        if let Err(error) = done {
+            eprintln!("could not open or close with the others: {error}");
+        }
+    });
+    Ok(())
+}
+
+fn show(app: &AppHandle, in_front: bool) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(LABEL) else {
         return Ok(());
     };
@@ -88,7 +110,15 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
         }
         window.show()?;
     }
-    window.set_focus()
+    if in_front {
+        window.set_focus()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_widgets() {
+    together::close_all();
 }
 
 #[tauri::command]

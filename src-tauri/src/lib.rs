@@ -3,6 +3,7 @@ mod login;
 mod media;
 mod panel;
 mod spotify;
+mod together;
 
 use tauri::{
     AppHandle, Manager, State, WindowEvent,
@@ -84,6 +85,7 @@ pub fn run() {
             open_spotify,
             search_spotify,
             panel::hide_panel,
+            panel::close_widgets,
             spotify::spotify_connected,
             spotify::connect_spotify,
             spotify::request_song,
@@ -96,15 +98,18 @@ pub fn run() {
             if let Err(error) = panel::register_hotkey(app.handle()) {
                 eprintln!("could not register the hotkey: {error}");
             }
+            panel::join_widgets(app.handle())?;
             media::start(app.handle().clone());
             Ok(())
         })
         // Closing the only window, as Alt+F4 does, would quit. Put it away instead.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            WindowEvent::Focused(false) => together::left(),
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("error while running the widget");

@@ -23,8 +23,10 @@ Hold the hotkey to request a song instead: type a song or artist and press Enter
 and the first song found is added to your queue. It then shows what's playing. Esc
 or clicking away closes either one. Quit from the tray icon.
 
-When run with `tauri dev` the hotkey is Alt+Shift+N, so it can run beside the
-installed widget.
+Alt+Shift+A opens or closes all of my widgets that are running at once.
+
+When run with `tauri dev` the hotkey is Alt+Shift+N, and the shared one is
+Alt+Shift+D, so it can run beside the installed widget.
 
 ## Connecting Spotify
 
@@ -49,5 +51,7 @@ others are queued before it.
 - `src-tauri/src/focus.rs` – brings Spotify's window to the front
 - `src-tauri/src/login.rs` – signing in and storing the login
 - `src-tauri/src/spotify.rs` – requests and previous/next through Spotify's API
+- `src-tauri/src/together.rs` – the hotkey shared with the other widgets, which have
+  the same file
 - `src-tauri/src/lib.rs` – the tray and the commands the UI can call
 - `src-tauri/tauri.conf.json` – window size and behaviour

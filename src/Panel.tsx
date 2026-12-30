@@ -8,7 +8,6 @@ import {
 } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import Island, { Peek, peekGrowth, type Side } from "./Island";
 import Search, { SHOW_REQUEST_MS } from "./Search";
 import Tracer from "./Tracer";
@@ -45,8 +44,9 @@ const KEYS: Partial<Record<string, Action>> = {
 
 const close = (view: View): View => ({ ...view, open: false });
 const hold = (): View => ({ open: true, mode: "search" });
-const tap = (view: View): View =>
-  view.open ? close(view) : { open: true, mode: "player" };
+const show = (view: View): View =>
+  view.open ? view : { open: true, mode: "player" };
+const tap = (view: View): View => (view.open ? close(view) : show(view));
 
 /**
  * Runs `callback` once the window is really drawing. It has only just been
@@ -156,16 +156,22 @@ export default function Panel() {
     runPulse("both");
   };
 
+  /** Closes this and any other widgets that are out. */
+  const closeAll = useCallback(() => {
+    setView(close);
+    if (isTauri()) invoke("close_widgets").catch(console.error);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setView(close);
+      if (event.key === "Escape") closeAll();
       // Stand-ins for the hotkey when previewing in a browser.
       if (!isTauri() && event.key === "F2") setView(tap);
       if (!isTauri() && event.key === "F4") setView(hold);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [closeAll]);
 
   const hasKeys = view.open && view.mode === "player" && track !== null;
   useEffect(() => {
@@ -189,9 +195,9 @@ export default function Panel() {
       listen<"tap" | "hold">("hotkey", ({ payload }) =>
         whenDrawing(() => setView(payload === "tap" ? tap : hold)),
       ),
-      getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        if (!focused) setView(close);
-      }),
+      // With the other widgets: by their hotkey, or by going to another window.
+      listen("open", () => whenDrawing(() => setView(show))),
+      listen("close", () => setView(close)),
     ];
     return () => {
       for (const subscription of subscriptions) {
@@ -238,7 +244,7 @@ export default function Panel() {
       }}
       // The window is wider than the panel, so its empty parts count as away.
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) setView(close);
+        if (event.target === event.currentTarget) closeAll();
       }}
     >
       <div

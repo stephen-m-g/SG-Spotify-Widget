@@ -1,6 +1,6 @@
 [package]
 name = "now-playing-widget"
-version = "0.1.0"
+version = "0.2.0"
 description = "A desktop now-playing widget for Spotify"
 edition = "2024"
 
@@ -30,7 +30,9 @@ windows = { version = "0.61", features = [
   "Media_Control",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
 
